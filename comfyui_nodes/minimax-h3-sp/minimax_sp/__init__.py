@@ -74,7 +74,7 @@ class MiniMaxH3SPUNETLoader(io.ComfyNode):
             inputs=[
                 io.Combo.Input("unet_name", options=folder_paths.get_filename_list("diffusion_models")),
                 io.Combo.Input("weight_dtype", options=["default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2"]),
-                io.Int.Input("world_size", default=2, min=1, max=8,
+                io.Int.Input("world_size", default=int(os.environ.get("MINIMAX_SP_WORLD", "2")), min=1, max=8,
                              tooltip="Ranks (hosts) to shard across. Must divide the 56 attention heads "
                                      "(valid: 1, 2, 4, 7, 8)."),
                 io.String.Input("master_addr", default=os.environ.get("MINIMAX_SP_MASTER_ADDR", "127.0.0.1"),
