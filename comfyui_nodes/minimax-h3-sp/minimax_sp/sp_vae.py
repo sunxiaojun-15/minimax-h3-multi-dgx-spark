@@ -18,6 +18,8 @@ import time
 import torch
 import torch.distributed as dist
 
+from . import sp_comm
+
 import comfy.ldm.minimax.vae as h3vae
 
 ENABLED = os.environ.get("MINIMAX_SP_VAE_SPLIT") == "1"
@@ -70,7 +72,7 @@ def install_head():
         meta = {"op": OP, "shape": list(zz.shape), "dtype": str(zz.dtype).replace("torch.", ""),
                 "ranges": ranges, "owner": owner}
         dist.broadcast_object_list([meta], src=0, group=grp.control_pg)
-        dist.broadcast(zz, src=0, group=grp.tensor_pg)
+        sp_comm.broadcast(zz, 0, grp.tensor_pg)
         local = _decode_local(self, zz, ranges, [i for i in range(len(ranges)) if owner[i] == 0])
         shapes = [None] * world
         dist.all_gather_object(shapes, {"rank": 0}, group=grp.control_pg)
@@ -83,7 +85,7 @@ def install_head():
             info = shapes[r]
             for i, shp, dt in info["parts"]:
                 buf = torch.empty(shp, dtype=getattr(torch, dt), device=zz.device)
-                dist.broadcast(buf, src=r, group=grp.tensor_pg)
+                sp_comm.broadcast(buf, r, grp.tensor_pg)
                 results[i] = buf
         t_par = time.perf_counter()
         order = iter(results[i] for i in range(len(ranges)))
@@ -132,7 +134,7 @@ class WorkerVAE:
 
     def handle(self, meta, control_pg, tensor_pg, world, device):
         zz = torch.empty(meta["shape"], dtype=getattr(torch, meta["dtype"]), device=device)
-        dist.broadcast(zz, src=0, group=tensor_pg)
+        sp_comm.broadcast(zz, 0, tensor_pg)
         reply = {"rank": self.rank, "parts": []}
         results = {}
         try:
@@ -154,9 +156,9 @@ class WorkerVAE:
         for r in range(1, world):
             if r == self.rank:
                 for i, _, _ in reply["parts"]:
-                    dist.broadcast(results[i].contiguous(), src=self.rank, group=tensor_pg)
+                    sp_comm.broadcast(results[i].contiguous(), self.rank, tensor_pg)
             else:   # 他の worker の分：受け手として加わり、受けたものは捨てる
                 for i, shp, dt in replies[r]["parts"]:
                     buf = torch.empty(shp, dtype=getattr(torch, dt), device=device)
-                    dist.broadcast(buf, src=r, group=tensor_pg)
+                    sp_comm.broadcast(buf, r, tensor_pg)
                     del buf

@@ -54,7 +54,8 @@ def worker_forward(meta, previous_operation_id, rank, world, device, control_pg,
                    *tensors["cond_video"], *tensors["cond_audio"], tensors["sample_sigmas"],
                    denoise_mask, audio_denoise_mask]:
         if tensor is not None:
-            dist.broadcast(tensor, src=0, group=tensor_pg)
+            from minimax_sp import sp_comm
+            sp_comm.broadcast(tensor, 0, tensor_pg)
 
     payload = spg.payload_from_meta(meta, tensors)
     options = dict(meta["options"])
@@ -115,7 +116,6 @@ def main():
         owns_default_pg = True
         control_pg = dist.group.WORLD
         torch.cuda.set_device(0)
-        tensor_pg = dist.new_group(backend="nccl", timeout=timedelta(seconds=a.collective_timeout))
 
         import comfy.model_management
         import comfy.sd
@@ -133,6 +133,9 @@ def main():
         from minimax_sp import sp_group as spg
         from minimax_sp.sp_patches import PatchManifest, WorkerPatches
         from minimax_sp.sp_vae import OP as VAE_OP, WorkerVAE
+        from minimax_sp import sp_comm
+        # after the package is importable; the head waits in its own open_tensor_group until this runs
+        tensor_pg = sp_comm.open_tensor_group(a.rank, a.world, timedelta(seconds=a.collective_timeout))
 
         weight_dtype = config["weight_dtype"]
         model_options = {}
@@ -205,7 +208,8 @@ def main():
         initialized = dist.is_initialized()
         try:
             if initialized and tensor_pg is not None:
-                dist.destroy_process_group(tensor_pg)
+                from minimax_sp import sp_comm
+                sp_comm.destroy(tensor_pg)
         finally:
             tensor_pg = None
             try:

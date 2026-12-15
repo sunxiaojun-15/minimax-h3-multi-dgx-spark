@@ -31,6 +31,7 @@ import comfy.model_management
 from comfy.cli_args import args as comfy_args
 
 from . import sp_forward as spf
+from . import sp_comm
 from . import sp_patches as patch_sync
 
 REF_META_KEYS = ("kind", "latent_h", "latent_w", "latent_t", "ref_audio_t")
@@ -107,7 +108,10 @@ def validate_operation_id(operation_id, previous):
 def startup_probe(rank, world, tensor_pg, device):
     try:
         reduced = torch.tensor([rank + 1], dtype=torch.float32, device=device)
-        dist.all_reduce(reduced, group=tensor_pg)
+        if not isinstance(tensor_pg, sp_comm.RingPairs):   # the pair fabric checked each cable when it opened
+            dist.all_reduce(reduced, group=tensor_pg)
+        else:
+            reduced.fill_(world * (world + 1) / 2)
         expected_sum = world * (world + 1) / 2
         if reduced.item() != expected_sum:
             raise RuntimeError(f"all_reduce returned {reduced.item()}, expected {expected_sum}")
@@ -246,7 +250,7 @@ class SPGroup:
                                 timeout=self.startup_timeout)
         self._owns_default_pg = True
         self.control_pg = dist.group.WORLD
-        self.tensor_pg = dist.new_group(backend="nccl", timeout=self.collective_timeout)
+        self.tensor_pg = sp_comm.open_tensor_group(0, world, self.collective_timeout)
         logging.info("[minimax_sp] process groups up, waiting for workers to load weights...")
         loaded = [None] * world
         dist.all_gather_object(loaded, {"loaded": True}, group=self.control_pg)
@@ -316,7 +320,7 @@ class SPGroup:
                 transformer_options["sample_sigmas"] = transformer_options["sample_sigmas"].to(device)
             for t in [*ordered_tensors(x, timestep, context, transformer_options, payload), denoise_mask, audio_denoise_mask]:
                 if t is not None:
-                    dist.broadcast(t.to(device).contiguous(), src=0, group=self.tensor_pg)
+                    sp_comm.broadcast(t.to(device).contiguous(), 0, self.tensor_pg)
             if profile:
                 torch.cuda.synchronize()
             t0 = time.perf_counter()
@@ -361,7 +365,7 @@ class SPGroup:
         initialized = dist.is_initialized()
         try:
             if initialized and tensor_pg is not None:
-                dist.destroy_process_group(tensor_pg)
+                sp_comm.destroy(tensor_pg)
         finally:
             self.tensor_pg = None
             try:

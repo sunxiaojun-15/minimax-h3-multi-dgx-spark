@@ -40,6 +40,9 @@ def relay_all_to_all(out, inp, sizes, rank, group, async_op=False):
     async_op=True のときは待つべき work の一覧を返す（呼び側で全部 wait する）。
     """
     world = len(sizes)
+    from . import sp_comm
+    if isinstance(group, sp_comm.RingPairs):   # stock NCCL: one two-rank group a cable
+        return group.relay_all_to_all(out, inp, sizes, async_op=async_op)
     left, right, opp = ring_peers(rank, world)
     gl = dist.get_global_rank(group, left) if group is not None else left
     gr = dist.get_global_rank(group, right) if group is not None else right
